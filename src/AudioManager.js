@@ -8,8 +8,9 @@ import {
   FlatList,
   Alert,
   StyleSheet,
+  ActivityIndicator,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {SafeAreaView} from 'react-native-safe-area-context';
 import Sound from 'react-native-sound';
 import RNFS from 'react-native-fs';
 
@@ -31,12 +32,13 @@ const options = {
   audioSource: 6,
 };
 
-export default function AudioDashboard() {
+export default function AudioManager({navigation}) {
   const [recording, setRecording] = useState(false);
   const [recordings, setRecordings] = useState([]);
   const [playingPath, setPlayingPath] = useState(null);
   const [paused, setPaused] = useState(false);
   const [duration, setDuration] = useState(0);
+  const [sending, setSending] = useState(false);
 
   const intervalRef = useRef(null);
   const soundRef = useRef(null);
@@ -67,7 +69,7 @@ export default function AudioDashboard() {
   const requestPermission = async () => {
     if (Platform.OS === 'android') {
       const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
+        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
       );
       return granted === PermissionsAndroid.RESULTS.GRANTED;
     }
@@ -105,22 +107,19 @@ export default function AudioDashboard() {
     setRecordings(prev => [path, ...prev]);
   };
 
-  const playRecording = (path) => {
-    // Resume
+  const playRecording = path => {
     if (playingPath === path && paused && soundRef.current) {
       soundRef.current.play();
       setPaused(false);
       return;
     }
 
-    // Pause
     if (playingPath === path && soundRef.current && !paused) {
       soundRef.current.pause();
       setPaused(true);
       return;
     }
 
-    // Stop previous
     if (soundRef.current) {
       soundRef.current.stop(() => soundRef.current.release());
     }
@@ -144,33 +143,64 @@ export default function AudioDashboard() {
     });
   };
 
-  const deleteRecording = (path) => {
+  const deleteRecording = path => {
     Alert.alert('Delete Recording', 'Are you sure?', [
       {text: 'Cancel', style: 'cancel'},
       {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          try {
-            await RNFS.unlink(path);
-            setRecordings(prev => prev.filter(p => p !== path));
+          await RNFS.unlink(path);
+          setRecordings(prev => prev.filter(p => p !== path));
 
-            if (playingPath === path && soundRef.current) {
-              soundRef.current.stop(() => soundRef.current.release());
-              soundRef.current = null;
-              setPlayingPath(null);
-              setPaused(false);
-            }
-          } catch (e) {
-            console.log('Failed to delete recording:', e);
+          if (playingPath === path && soundRef.current) {
+            soundRef.current.stop(() => soundRef.current.release());
+            soundRef.current = null;
+            setPlayingPath(null);
+            setPaused(false);
           }
         },
       },
     ]);
   };
 
-  const formatTime = (seconds) => {
-    const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+  // 🔥 SEND AUDIO TO AI SERVER
+  const sendToAI = async path => {
+    try {
+      setSending(true);
+
+      const formData = new FormData();
+      formData.append('audio', {
+        uri: `file://${path}`,
+        name: path.split('/').pop(),
+        type: 'audio/wav',
+      });
+
+      const res = await fetch('http://192.168.1.7:3000/process/audio', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const json = await res.json();
+      // console.log(json);
+      setSending(false);
+
+      navigation.navigate('AIResultScreen', {
+        transcript: json.transcript || '',
+        summary: json.summary || '',
+        tasks: json.tasks || [],
+      });
+    } catch (err) {
+      console.error(err);
+      setSending(false);
+      Alert.alert('Error', 'Failed to process audio');
+    }
+  };
+
+  const formatTime = seconds => {
+    const m = Math.floor(seconds / 60)
+      .toString()
+      .padStart(2, '0');
     const s = (seconds % 60).toString().padStart(2, '0');
     return `${m}:${s}`;
   };
@@ -189,10 +219,7 @@ export default function AudioDashboard() {
         {recording && (
           <View style={styles.waveContainer}>
             <View
-              style={[
-                styles.waveFill,
-                {width: `${recordProgress * 100}%`},
-              ]}
+              style={[styles.waveFill, {width: `${recordProgress * 100}%`}]}
             />
           </View>
         )}
@@ -202,6 +229,13 @@ export default function AudioDashboard() {
           disabled={Platform.OS === 'ios'}
           onPress={recording ? stopRecording : startRecording}
         />
+
+        {sending && (
+          <View style={{marginTop: 12}}>
+            <ActivityIndicator size="large" />
+            <Text>Processing with AI…</Text>
+          </View>
+        )}
 
         <Text style={styles.subHeading}>Recordings</Text>
 
@@ -220,14 +254,11 @@ export default function AudioDashboard() {
                 </Text>
                 <Button
                   title={
-                    isPlaying
-                      ? paused
-                        ? 'Resume'
-                        : 'Pause'
-                      : 'Play'
+                    isPlaying ? (paused ? 'Resume' : 'Pause') : 'Play'
                   }
                   onPress={() => playRecording(item)}
                 />
+                <Button title="Send to AI" onPress={() => sendToAI(item)} />
                 <Button title="Delete" onPress={() => deleteRecording(item)} />
               </View>
             );
@@ -240,28 +271,11 @@ export default function AudioDashboard() {
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-  },
-  container: {
-    flex: 1,
-    alignItems: 'center',
-    padding: 16,
-  },
-  heading: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    marginBottom: 12,
-  },
-  subHeading: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginTop: 24,
-  },
-  statusText: {
-    marginBottom: 16,
-    fontSize: 16,
-  },
+  safe: {flex: 1},
+  container: {flex: 1, alignItems: 'center', padding: 16},
+  heading: {fontSize: 20, fontWeight: 'bold', marginBottom: 12},
+  subHeading: {fontSize: 16, fontWeight: 'bold', marginTop: 24},
+  statusText: {marginBottom: 16, fontSize: 16},
   waveContainer: {
     height: 6,
     width: '100%',
@@ -270,10 +284,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     marginBottom: 12,
   },
-  waveFill: {
-    height: '100%',
-    backgroundColor: '#4caf50',
-  },
+  waveFill: {height: '100%', backgroundColor: '#4caf50'},
   recordingItem: {
     flexDirection: 'row',
     alignItems: 'center',
